@@ -844,6 +844,24 @@
             return `${day} ${monthName} ${year}H`;
         }
 
+        function extractPrayersArray(data) {
+            if (!data || typeof data !== 'object') return [];
+            if (Array.isArray(data.prayers)) return data.prayers;
+            if (Array.isArray(data)) return data;
+            if (data.data && Array.isArray(data.data.prayers)) return data.data.prayers;
+            if (Array.isArray(data.data)) return data.data;
+            return [];
+        }
+
+        function getPrayerTimestamp(entry, keys) {
+            for (const key of keys) {
+                if (entry && entry[key] !== undefined && entry[key] !== null) {
+                    return entry[key];
+                }
+            }
+            return null;
+        }
+
         function normalizeToToday(rawTimestampSec, referenceDate) {
             const parsed = new Date(Number(rawTimestampSec) * 1000);
             if (isNaN(parsed.getTime())) {
@@ -859,7 +877,6 @@
                 return parsed;
             }
 
-            // Jika timestamp dari hari/bulan lain, kekalkan jam, minit, saat & pindahkan ke tarikh hari ini
             return new Date(
                 referenceDate.getFullYear(),
                 referenceDate.getMonth(),
@@ -883,27 +900,35 @@
                 const response = await fetch(`https://api.waktusolat.app/v2/solat/${zoneCode}?t=${Date.now()}`, {
                     cache: 'no-store'
                 });
+
+                if (!response.ok) {
+                    throw new Error(`HTTP ${response.status}`);
+                }
+
                 const data = await response.json();
+                const prayersList = extractPrayersArray(data);
+
+                if (prayersList.length === 0) {
+                    throw new Error("Struktur data prayers tidak ditemui");
+                }
 
                 const todayDate = now.getDate();
-                const prayersList = Array.isArray(data.prayers) ? data.prayers : [];
-                const prayerData = prayersList.find(p => Number(p.day) === todayDate) || prayersList[0];
-
-                if (!prayerData) {
-                    throw new Error("Tiada data prayers dalam respons API");
-                }
+                const prayerData =
+                    prayersList.find(p => Number(p.day) === todayDate) ||
+                    prayersList.find(p => Number(p.date) === todayDate) ||
+                    prayersList[0];
 
                 if (prayerData.hijri) {
                     document.getElementById('displayHijriDate').innerText = formatHijriDate(prayerData.hijri);
                 }
 
                 todayPrayers = [
-                    { id: 'fajr', name: 'Subuh', time: normalizeToToday(prayerData.fajr, now), isFardhu: true },
-                    { id: 'syuruk', name: '☀️ Syuruk', time: normalizeToToday(prayerData.syuruk, now), isFardhu: false },
-                    { id: 'dhuhr', name: 'Zohor', time: normalizeToToday(prayerData.dhuhr, now), isFardhu: true },
-                    { id: 'asr', name: 'Asar', time: normalizeToToday(prayerData.asr, now), isFardhu: true },
-                    { id: 'maghrib', name: 'Maghrib', time: normalizeToToday(prayerData.maghrib, now), isFardhu: true },
-                    { id: 'isha', name: 'Isyak', time: normalizeToToday(prayerData.isha, now), isFardhu: true }
+                    { id: 'fajr', name: 'Subuh', time: normalizeToToday(getPrayerTimestamp(prayerData, ['fajr', 'subuh']), now), isFardhu: true },
+                    { id: 'syuruk', name: '☀️ Syuruk', time: normalizeToToday(getPrayerTimestamp(prayerData, ['syuruk', 'sunrise']), now), isFardhu: false },
+                    { id: 'dhuhr', name: 'Zohor', time: normalizeToToday(getPrayerTimestamp(prayerData, ['dhuhr', 'zohor']), now), isFardhu: true },
+                    { id: 'asr', name: 'Asar', time: normalizeToToday(getPrayerTimestamp(prayerData, ['asr']), now), isFardhu: true },
+                    { id: 'maghrib', name: 'Maghrib', time: normalizeToToday(getPrayerTimestamp(prayerData, ['maghrib']), now), isFardhu: true },
+                    { id: 'isha', name: 'Isyak', time: normalizeToToday(getPrayerTimestamp(prayerData, ['isha', 'isyak']), now), isFardhu: true }
                 ];
 
                 startRealtimeClock();
@@ -911,6 +936,9 @@
                 console.error("Ralat API:", error);
                 document.getElementById('displayHijriDate').innerText = "Tarikh Hijriah";
                 document.getElementById('displayMasihiDate').innerText = "Gagal memuatkan data.";
+                document.getElementById('heroSolatName').innerText = "RALAT DATA";
+                document.getElementById('solatListContainer').innerHTML =
+                    `<div class="solat-item"><span>Tidak dapat memuatkan jadual waktu solat (${error.message}).</span></div>`;
             }
         }
 
