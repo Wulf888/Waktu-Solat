@@ -354,7 +354,7 @@
             opacity: 0.8;
         }
 
-    /* Seksyen Playlist YouTube (Tema Biru Cyberpunk) */
+        /* Seksyen Playlist YouTube (Tema Biru Cyberpunk) */
         .yt-section-title {
             font-size: 0.75rem;
             color: #00f3ff;
@@ -650,7 +650,7 @@
             <a href="https://youtube.com/playlist?list=PLkr46jYopREKdGHtZx-s_Hy5mrWIlj9WW&si=5PVt4-H2zDetGZG8" target="_blank" class="yt-card">
                 <span class="yt-icon">📖</span>
                 <span class="yt-name">Surah</span>
-                <span class="yt-sub"><span>Bacaan Al-Quran</span></span>
+                <span class="yt-sub">Bacaan Al-Quran</span>
             </a>
         </div>
     </div>
@@ -662,7 +662,7 @@
                 <h3>Pilih Zon Waktu Solat</h3>
                 <button class="close-btn" onclick="closeModal('zoneModal')">&times;</button>
             </div>
-            
+
             <button class="gps-btn" onclick="detectUserLocationGPS()">
                 📍 Mengesan Lokasi GPS Semasa
             </button>
@@ -679,7 +679,7 @@
                 <h3>Penunjuk Arah Kiblat</h3>
                 <button class="close-btn" onclick="closeModal('qiblaModal')">&times;</button>
             </div>
-            
+
             <div class="compass-box">
                 <button class="compass-permission-btn" id="compassPermBtn" onclick="requestCompassPermission()">
                     🧭 Aktifkan Kompas Peranti
@@ -818,6 +818,7 @@
         let dailyMode = localStorage.getItem('dailyMode') || 'sahabat';
         let todayPrayers = null;
         let countdownInterval = null;
+        let lastResyncAttempt = 0;
 
         window.onload = () => {
             renderZoneList(malaysiaZones);
@@ -826,6 +827,7 @@
         };
 
         function formatHijriDate(hijriString) {
+            if (!hijriString || typeof hijriString !== 'string') return "";
             const parts = hijriString.split('-');
             if (parts.length !== 3) return hijriString;
 
@@ -834,8 +836,8 @@
             const day = parseInt(parts[2], 10);
 
             const hijriMonths = [
-                "Muharram", "Safar", "Rabiulawal", "Rabiulakhir", 
-                "Jamadilawal", "Jamadilakhir", "Rejab", "Syaaban", 
+                "Muharram", "Safar", "Rabiulawal", "Rabiulakhir",
+                "Jamadilawal", "Jamadilakhir", "Rejab", "Syaaban",
                 "Ramadhan", "Syawal", "Zulkaedah", "Zulhijjah"
             ];
 
@@ -843,32 +845,70 @@
             return `${day} ${monthName} ${year}H`;
         }
 
+        function findTodayPrayerEntry(prayersArray, now) {
+            if (!Array.isArray(prayersArray) || prayersArray.length === 0) return null;
+
+            const year = now.getFullYear();
+            const month = now.getMonth() + 1;
+            const day = now.getDate();
+
+            const exactMatch = prayersArray.find(p => {
+                const pDay = Number(p.day);
+                const pMonth = p.month !== undefined ? Number(p.month) : month;
+                const pYear = p.year !== undefined ? Number(p.year) : year;
+                return pDay === day && pMonth === month && pYear === year;
+            });
+
+            if (exactMatch) return exactMatch;
+
+            const dayMatch = prayersArray.find(p => Number(p.day) === day);
+            if (dayMatch && dayMatch.fajr) {
+                const fajrDate = new Date(Number(dayMatch.fajr) * 1000);
+                if (
+                    fajrDate.getFullYear() === year &&
+                    fajrDate.getMonth() === now.getMonth() &&
+                    fajrDate.getDate() === day
+                ) {
+                    return dayMatch;
+                }
+            }
+
+            return null;
+        }
+
         async function fetchPrayerTimes(zoneCode) {
             const zoneObj = malaysiaZones.find(z => z.code === zoneCode) || malaysiaZones[0];
             document.getElementById('displayZoneName').innerHTML = `${zoneObj.name.split(',')[0]} ▾`;
             document.getElementById('displayZoneCode').innerText = `Zon: ${zoneCode}`;
-            
+
+            const now = new Date();
+            const options = { day: 'numeric', month: 'short', year: 'numeric' };
+            document.getElementById('displayMasihiDate').innerText = now.toLocaleDateString('ms-MY', options);
+
             try {
-                const response = await fetch(`https://api.waktusolat.app/v2/solat/${zoneCode}`);
+                const url = `https://api.waktusolat.app/v2/solat/${zoneCode}?t=${Date.now()}`;
+                const response = await fetch(url, { cache: 'no-store' });
                 const data = await response.json();
-                
-                const now = new Date();
-                const todayDate = now.getDate();
-                const prayerData = data.prayers.find(p => p.day === todayDate) || data.prayers[0];
-                
+
+                const prayerData = findTodayPrayerEntry(data.prayers, now);
+
+                if (!prayerData || !prayerData.fajr) {
+                    document.getElementById('displayHijriDate').innerText = "Menunggu Jadual...";
+                    document.getElementById('heroNextLabel').innerText = "Status Jadual";
+                    document.getElementById('heroSolatName').innerText = "KEMASKINI BULAN";
+                    document.getElementById('heroCountdown').innerText = "00:00:00";
+                    return;
+                }
+
                 document.getElementById('displayHijriDate').innerText = formatHijriDate(prayerData.hijri);
 
-                const options = { day: 'numeric', month: 'short', year: 'numeric' };
-                const masihiStr = now.toLocaleDateString('ms-MY', options);
-                document.getElementById('displayMasihiDate').innerText = masihiStr;
-
                 todayPrayers = [
-                    { id: 'fajr', name: 'Subuh', time: new Date(prayerData.fajr * 1000), isFardhu: true },
-                    { id: 'syuruk', name: '☀️ Syuruk', time: new Date(prayerData.syuruk * 1000), isFardhu: false },
-                    { id: 'dhuhr', name: 'Zohor', time: new Date(prayerData.dhuhr * 1000), isFardhu: true },
-                    { id: 'asr', name: 'Asar', time: new Date(prayerData.asr * 1000), isFardhu: true },
-                    { id: 'maghrib', name: 'Maghrib', time: new Date(prayerData.maghrib * 1000), isFardhu: true },
-                    { id: 'isha', name: 'Isyak', time: new Date(prayerData.isha * 1000), isFardhu: true }
+                    { id: 'fajr', name: 'Subuh', time: new Date(Number(prayerData.fajr) * 1000), isFardhu: true },
+                    { id: 'syuruk', name: '☀️ Syuruk', time: new Date(Number(prayerData.syuruk) * 1000), isFardhu: false },
+                    { id: 'dhuhr', name: 'Zohor', time: new Date(Number(prayerData.dhuhr) * 1000), isFardhu: true },
+                    { id: 'asr', name: 'Asar', time: new Date(Number(prayerData.asr) * 1000), isFardhu: true },
+                    { id: 'maghrib', name: 'Maghrib', time: new Date(Number(prayerData.maghrib) * 1000), isFardhu: true },
+                    { id: 'isha', name: 'Isyak', time: new Date(Number(prayerData.isha) * 1000), isFardhu: true }
                 ];
 
                 startRealtimeClock();
@@ -887,8 +927,24 @@
             if (countdownInterval) clearInterval(countdownInterval);
 
             function update() {
-                if (!todayPrayers) return;
+                if (!todayPrayers || todayPrayers.length < 6) return;
                 const now = new Date();
+
+                const fajrRef = todayPrayers[0].time;
+                const isSameCalendarDay =
+                    fajrRef.getFullYear() === now.getFullYear() &&
+                    fajrRef.getMonth() === now.getMonth() &&
+                    fajrRef.getDate() === now.getDate();
+
+                if (!isSameCalendarDay) {
+                    const currentTimeMs = Date.now();
+                    if (currentTimeMs - lastResyncAttempt > 60000) {
+                        lastResyncAttempt = currentTimeMs;
+                        fetchPrayerTimes(currentZone);
+                    }
+                    document.getElementById('heroCountdown').innerText = "00:00:00";
+                    return;
+                }
 
                 let currentIdx = -1;
                 let nextIdx = -1;
@@ -901,6 +957,7 @@
                     }
                 }
 
+                const nextLabelText = "Menuju Seterusnya";
                 let nextPrayerName = "";
                 let targetTime = null;
 
@@ -912,13 +969,17 @@
                     targetTime = todayPrayers[nextIdx].time;
                 }
 
+                document.getElementById('heroNextLabel').innerText = nextLabelText;
                 document.getElementById('heroSolatName').innerText = nextPrayerName;
-                const diffMs = targetTime - now;
+
+                let diffMs = targetTime - now;
+                if (diffMs < 0) diffMs = 0;
+
                 const hrs = Math.floor(diffMs / (1000 * 60 * 60));
                 const mins = Math.floor((diffMs % (1000 * 60 * 60)) / (1000 * 60));
                 const secs = Math.floor((diffMs % (1000 * 60)) / 1000);
 
-                document.getElementById('heroCountdown').innerText = 
+                document.getElementById('heroCountdown').innerText =
                     `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 
                 let priorityIndex = (currentIdx !== -1) ? currentIdx : (nextIdx !== -1 ? nextIdx : 0);
@@ -932,7 +993,7 @@
                 const listHTML = sortedPrayers.map(({ item: p, originalIndex: index }) => {
                     const isCurrent = (index === currentIdx);
                     const isNext = (index === nextIdx);
-                    
+
                     let rowClass = "solat-item";
                     if (!p.isFardhu) rowClass += " syuruk";
                     if (isCurrent) rowClass += " current";
@@ -980,7 +1041,7 @@
                 try {
                     const res = await fetch(`https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${lat}&longitude=${lon}&localityLanguage=ms`);
                     const locData = await res.json();
-                    
+
                     const locality = (locData.locality || locData.city || locData.principalSubdivision || "").toLowerCase();
                     let matchedZone = malaysiaZones.find(z => z.name.toLowerCase().includes(locality));
 
@@ -1020,9 +1081,9 @@
 
         function filterZones() {
             const keyword = document.getElementById('zoneSearchInput').value.toLowerCase();
-            const filtered = malaysiaZones.filter(z => 
-                z.name.toLowerCase().includes(keyword) || 
-                z.state.toLowerCase().includes(keyword) || 
+            const filtered = malaysiaZones.filter(z =>
+                z.name.toLowerCase().includes(keyword) ||
+                z.state.toLowerCase().includes(keyword) ||
                 z.code.toLowerCase().includes(keyword)
             );
             renderZoneList(filtered);
@@ -1091,7 +1152,7 @@
 
         function openQiblaModal() {
             document.getElementById('qiblaModal').classList.add('active');
-            
+
             if (typeof DeviceOrientationEvent === 'undefined' || typeof DeviceOrientationEvent.requestPermission !== 'function') {
                 document.getElementById('compassPermBtn').style.display = 'none';
                 startCompassListening();
@@ -1122,7 +1183,7 @@
 
         function handleOrientation(event) {
             let heading = null;
-            
+
             if (event.webkitCompassHeading !== undefined) {
                 heading = event.webkitCompassHeading;
             } else if (event.alpha !== null) {
@@ -1132,7 +1193,7 @@
             if (heading !== null) {
                 const qiblaAngle = 292;
                 let needleRotation = qiblaAngle - heading;
-                
+
                 document.getElementById('compassNeedle').style.transform = `rotate(${needleRotation}deg)`;
                 document.getElementById('qiblaStatusText').innerText = `Haluan Kompas: ${Math.round(heading)}° | Ikon Kaabah menghala ke Kiblat.`;
             }
