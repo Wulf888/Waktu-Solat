@@ -818,7 +818,6 @@
         let dailyMode = localStorage.getItem('dailyMode') || 'sahabat';
         let todayPrayers = null;
         let countdownInterval = null;
-        let lastResyncAttempt = 0;
 
         window.onload = () => {
             renderZoneList(malaysiaZones);
@@ -827,7 +826,7 @@
         };
 
         function formatHijriDate(hijriString) {
-            if (!hijriString || typeof hijriString !== 'string') return "";
+            if (!hijriString || typeof hijriString !== 'string') return "Tarikh Hijriah";
             const parts = hijriString.split('-');
             if (parts.length !== 3) return hijriString;
 
@@ -845,35 +844,30 @@
             return `${day} ${monthName} ${year}H`;
         }
 
-        function findTodayPrayerEntry(prayersArray, now) {
-            if (!Array.isArray(prayersArray) || prayersArray.length === 0) return null;
-
-            const year = now.getFullYear();
-            const month = now.getMonth() + 1;
-            const day = now.getDate();
-
-            const exactMatch = prayersArray.find(p => {
-                const pDay = Number(p.day);
-                const pMonth = p.month !== undefined ? Number(p.month) : month;
-                const pYear = p.year !== undefined ? Number(p.year) : year;
-                return pDay === day && pMonth === month && pYear === year;
-            });
-
-            if (exactMatch) return exactMatch;
-
-            const dayMatch = prayersArray.find(p => Number(p.day) === day);
-            if (dayMatch && dayMatch.fajr) {
-                const fajrDate = new Date(Number(dayMatch.fajr) * 1000);
-                if (
-                    fajrDate.getFullYear() === year &&
-                    fajrDate.getMonth() === now.getMonth() &&
-                    fajrDate.getDate() === day
-                ) {
-                    return dayMatch;
-                }
+        function normalizeToToday(rawTimestampSec, referenceDate) {
+            const parsed = new Date(Number(rawTimestampSec) * 1000);
+            if (isNaN(parsed.getTime())) {
+                return new Date(referenceDate.getFullYear(), referenceDate.getMonth(), referenceDate.getDate(), 6, 0, 0);
             }
 
-            return null;
+            const sameDay =
+                parsed.getFullYear() === referenceDate.getFullYear() &&
+                parsed.getMonth() === referenceDate.getMonth() &&
+                parsed.getDate() === referenceDate.getDate();
+
+            if (sameDay) {
+                return parsed;
+            }
+
+            // Jika timestamp dari hari/bulan lain, kekalkan jam, minit, saat & pindahkan ke tarikh hari ini
+            return new Date(
+                referenceDate.getFullYear(),
+                referenceDate.getMonth(),
+                referenceDate.getDate(),
+                parsed.getHours(),
+                parsed.getMinutes(),
+                parsed.getSeconds()
+            );
         }
 
         async function fetchPrayerTimes(zoneCode) {
@@ -886,29 +880,30 @@
             document.getElementById('displayMasihiDate').innerText = now.toLocaleDateString('ms-MY', options);
 
             try {
-                const url = `https://api.waktusolat.app/v2/solat/${zoneCode}?t=${Date.now()}`;
-                const response = await fetch(url, { cache: 'no-store' });
+                const response = await fetch(`https://api.waktusolat.app/v2/solat/${zoneCode}?t=${Date.now()}`, {
+                    cache: 'no-store'
+                });
                 const data = await response.json();
 
-                const prayerData = findTodayPrayerEntry(data.prayers, now);
+                const todayDate = now.getDate();
+                const prayersList = Array.isArray(data.prayers) ? data.prayers : [];
+                const prayerData = prayersList.find(p => Number(p.day) === todayDate) || prayersList[0];
 
-                if (!prayerData || !prayerData.fajr) {
-                    document.getElementById('displayHijriDate').innerText = "Menunggu Jadual...";
-                    document.getElementById('heroNextLabel').innerText = "Status Jadual";
-                    document.getElementById('heroSolatName').innerText = "KEMASKINI BULAN";
-                    document.getElementById('heroCountdown').innerText = "00:00:00";
-                    return;
+                if (!prayerData) {
+                    throw new Error("Tiada data prayers dalam respons API");
                 }
 
-                document.getElementById('displayHijriDate').innerText = formatHijriDate(prayerData.hijri);
+                if (prayerData.hijri) {
+                    document.getElementById('displayHijriDate').innerText = formatHijriDate(prayerData.hijri);
+                }
 
                 todayPrayers = [
-                    { id: 'fajr', name: 'Subuh', time: new Date(Number(prayerData.fajr) * 1000), isFardhu: true },
-                    { id: 'syuruk', name: '☀️ Syuruk', time: new Date(Number(prayerData.syuruk) * 1000), isFardhu: false },
-                    { id: 'dhuhr', name: 'Zohor', time: new Date(Number(prayerData.dhuhr) * 1000), isFardhu: true },
-                    { id: 'asr', name: 'Asar', time: new Date(Number(prayerData.asr) * 1000), isFardhu: true },
-                    { id: 'maghrib', name: 'Maghrib', time: new Date(Number(prayerData.maghrib) * 1000), isFardhu: true },
-                    { id: 'isha', name: 'Isyak', time: new Date(Number(prayerData.isha) * 1000), isFardhu: true }
+                    { id: 'fajr', name: 'Subuh', time: normalizeToToday(prayerData.fajr, now), isFardhu: true },
+                    { id: 'syuruk', name: '☀️ Syuruk', time: normalizeToToday(prayerData.syuruk, now), isFardhu: false },
+                    { id: 'dhuhr', name: 'Zohor', time: normalizeToToday(prayerData.dhuhr, now), isFardhu: true },
+                    { id: 'asr', name: 'Asar', time: normalizeToToday(prayerData.asr, now), isFardhu: true },
+                    { id: 'maghrib', name: 'Maghrib', time: normalizeToToday(prayerData.maghrib, now), isFardhu: true },
+                    { id: 'isha', name: 'Isyak', time: normalizeToToday(prayerData.isha, now), isFardhu: true }
                 ];
 
                 startRealtimeClock();
@@ -930,22 +925,6 @@
                 if (!todayPrayers || todayPrayers.length < 6) return;
                 const now = new Date();
 
-                const fajrRef = todayPrayers[0].time;
-                const isSameCalendarDay =
-                    fajrRef.getFullYear() === now.getFullYear() &&
-                    fajrRef.getMonth() === now.getMonth() &&
-                    fajrRef.getDate() === now.getDate();
-
-                if (!isSameCalendarDay) {
-                    const currentTimeMs = Date.now();
-                    if (currentTimeMs - lastResyncAttempt > 60000) {
-                        lastResyncAttempt = currentTimeMs;
-                        fetchPrayerTimes(currentZone);
-                    }
-                    document.getElementById('heroCountdown').innerText = "00:00:00";
-                    return;
-                }
-
                 let currentIdx = -1;
                 let nextIdx = -1;
 
@@ -957,7 +936,6 @@
                     }
                 }
 
-                const nextLabelText = "Menuju Seterusnya";
                 let nextPrayerName = "";
                 let targetTime = null;
 
@@ -969,12 +947,8 @@
                     targetTime = todayPrayers[nextIdx].time;
                 }
 
-                document.getElementById('heroNextLabel').innerText = nextLabelText;
                 document.getElementById('heroSolatName').innerText = nextPrayerName;
-
-                let diffMs = targetTime - now;
-                if (diffMs < 0) diffMs = 0;
-
+                const diffMs = Math.max(0, targetTime - now);
                 const hrs = Math.floor(diffMs / (1000 * 60 * 60));
                 const mins = Math.floor((diffMs % (1000 * 60 * 60)) / (1000 * 60));
                 const secs = Math.floor((diffMs % (1000 * 60)) / 1000);
