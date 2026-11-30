@@ -844,26 +844,32 @@
             return `${day} ${monthName} ${year}H`;
         }
 
-        function extractPrayersArray(data) {
-            if (!data || typeof data !== 'object') return [];
-            if (Array.isArray(data.prayers)) return data.prayers;
-            if (Array.isArray(data)) return data;
-            if (data.data && Array.isArray(data.data.prayers)) return data.data.prayers;
-            if (Array.isArray(data.data)) return data.data;
-            return [];
-        }
-
-        function getPrayerTimestamp(entry, keys) {
-            for (const key of keys) {
-                if (entry && entry[key] !== undefined && entry[key] !== null) {
-                    return entry[key];
-                }
+        function parseTimeValueToToday(rawValue, referenceDate) {
+            if (rawValue === undefined || rawValue === null) {
+                return new Date(referenceDate.getFullYear(), referenceDate.getMonth(), referenceDate.getDate(), 6, 0, 0);
             }
-            return null;
-        }
 
-        function normalizeToToday(rawTimestampSec, referenceDate) {
-            const parsed = new Date(Number(rawTimestampSec) * 1000);
+            // Jika format rentetan jam "HH:MM:SS" atau "HH:MM" (dari e-Solat)
+            if (typeof rawValue === 'string' && rawValue.includes(':')) {
+                const timeParts = rawValue.trim().split(':').map(n => parseInt(n, 10));
+                const hours = timeParts[0] || 0;
+                const minutes = timeParts[1] || 0;
+                const seconds = timeParts[2] || 0;
+                return new Date(
+                    referenceDate.getFullYear(),
+                    referenceDate.getMonth(),
+                    referenceDate.getDate(),
+                    hours,
+                    minutes,
+                    seconds
+                );
+            }
+
+            // Jika nombor / unix timestamp (saat atau milisaat)
+            const num = Number(rawValue);
+            const ms = num > 1e12 ? num : num * 1000;
+            const parsed = new Date(ms);
+
             if (isNaN(parsed.getTime())) {
                 return new Date(referenceDate.getFullYear(), referenceDate.getMonth(), referenceDate.getDate(), 6, 0, 0);
             }
@@ -887,6 +893,61 @@
             );
         }
 
+        async function fetchFromOfficialESolat(zoneCode) {
+            const url = `https://www.e-solat.gov.my/index.php?r=esolatApi/takwimsolat&period=today&zone=${encodeURIComponent(zoneCode)}&_=${Date.now()}`;
+            const response = await fetch(url, { cache: 'no-store' });
+            if (!response.ok) throw new Error(`e-Solat HTTP ${response.status}`);
+
+            const json = await response.json();
+            const row = Array.isArray(json.prayerTime) && json.prayerTime.length > 0 ? json.prayerTime[0] : null;
+            if (!row) throw new Error("Tiada prayerTime dalam respons e-Solat");
+
+            return {
+                hijri: row.hijri || null,
+                fajr: row.fajr,
+                syuruk: row.syuruk,
+                dhuhr: row.dhuhr,
+                asr: row.asr,
+                maghrib: row.maghrib,
+                isha: row.isha
+            };
+        }
+
+        function extractPrayersArray(data) {
+            if (!data || typeof data !== 'object') return [];
+            if (Array.isArray(data.prayers)) return data.prayers;
+            if (Array.isArray(data)) return data;
+            if (data.data && Array.isArray(data.data.prayers)) return data.data.prayers;
+            if (Array.isArray(data.data)) return data.data;
+            return [];
+        }
+
+        async function fetchFromFallbackApi(zoneCode, now) {
+            const url = `https://api.waktusolat.app/v2/solat/${encodeURIComponent(zoneCode)}?t=${Date.now()}`;
+            const response = await fetch(url, { cache: 'no-store' });
+            if (!response.ok) throw new Error(`Fallback API HTTP ${response.status}`);
+
+            const data = await response.json();
+            const prayersList = extractPrayersArray(data);
+            if (prayersList.length === 0) throw new Error("Tiada data prayers");
+
+            const todayDate = now.getDate();
+            const row =
+                prayersList.find(p => Number(p.day) === todayDate) ||
+                prayersList.find(p => Number(p.date) === todayDate) ||
+                prayersList[0];
+
+            return {
+                hijri: row.hijri || null,
+                fajr: row.fajr ?? row.subuh,
+                syuruk: row.syuruk ?? row.sunrise,
+                dhuhr: row.dhuhr ?? row.zohor,
+                asr: row.asr,
+                maghrib: row.maghrib,
+                isha: row.isha ?? row.isyak
+            };
+        }
+
         async function fetchPrayerTimes(zoneCode) {
             const zoneObj = malaysiaZones.find(z => z.code === zoneCode) || malaysiaZones[0];
             document.getElementById('displayZoneName').innerHTML = `${zoneObj.name.split(',')[0]} ▾`;
@@ -896,50 +957,39 @@
             const options = { day: 'numeric', month: 'short', year: 'numeric' };
             document.getElementById('displayMasihiDate').innerText = now.toLocaleDateString('ms-MY', options);
 
+            let normalizedTimes = null;
+
             try {
-                const response = await fetch(`https://api.waktusolat.app/v2/solat/${zoneCode}?t=${Date.now()}`, {
-                    cache: 'no-store'
-                });
-
-                if (!response.ok) {
-                    throw new Error(`HTTP ${response.status}`);
+                normalizedTimes = await fetchFromOfficialESolat(zoneCode);
+            } catch (eSolatErr) {
+                console.warn("e-Solat tidak dapat dicapai secara terus, guna sandaran:", eSolatErr);
+                try {
+                    normalizedTimes = await fetchFromFallbackApi(zoneCode, now);
+                } catch (fallbackErr) {
+                    console.error("Ralat kedua-dua sumber:", fallbackErr);
+                    document.getElementById('displayHijriDate').innerText = "Tarikh Hijriah";
+                    document.getElementById('displayMasihiDate').innerText = "Gagal memuatkan data.";
+                    document.getElementById('heroSolatName').innerText = "RALAT DATA";
+                    document.getElementById('solatListContainer').innerHTML =
+                        `<div class="solat-item"><span>Tidak dapat memuatkan jadual waktu solat.</span></div>`;
+                    return;
                 }
-
-                const data = await response.json();
-                const prayersList = extractPrayersArray(data);
-
-                if (prayersList.length === 0) {
-                    throw new Error("Struktur data prayers tidak ditemui");
-                }
-
-                const todayDate = now.getDate();
-                const prayerData =
-                    prayersList.find(p => Number(p.day) === todayDate) ||
-                    prayersList.find(p => Number(p.date) === todayDate) ||
-                    prayersList[0];
-
-                if (prayerData.hijri) {
-                    document.getElementById('displayHijriDate').innerText = formatHijriDate(prayerData.hijri);
-                }
-
-                todayPrayers = [
-                    { id: 'fajr', name: 'Subuh', time: normalizeToToday(getPrayerTimestamp(prayerData, ['fajr', 'subuh']), now), isFardhu: true },
-                    { id: 'syuruk', name: '☀️ Syuruk', time: normalizeToToday(getPrayerTimestamp(prayerData, ['syuruk', 'sunrise']), now), isFardhu: false },
-                    { id: 'dhuhr', name: 'Zohor', time: normalizeToToday(getPrayerTimestamp(prayerData, ['dhuhr', 'zohor']), now), isFardhu: true },
-                    { id: 'asr', name: 'Asar', time: normalizeToToday(getPrayerTimestamp(prayerData, ['asr']), now), isFardhu: true },
-                    { id: 'maghrib', name: 'Maghrib', time: normalizeToToday(getPrayerTimestamp(prayerData, ['maghrib']), now), isFardhu: true },
-                    { id: 'isha', name: 'Isyak', time: normalizeToToday(getPrayerTimestamp(prayerData, ['isha', 'isyak']), now), isFardhu: true }
-                ];
-
-                startRealtimeClock();
-            } catch (error) {
-                console.error("Ralat API:", error);
-                document.getElementById('displayHijriDate').innerText = "Tarikh Hijriah";
-                document.getElementById('displayMasihiDate').innerText = "Gagal memuatkan data.";
-                document.getElementById('heroSolatName').innerText = "RALAT DATA";
-                document.getElementById('solatListContainer').innerHTML =
-                    `<div class="solat-item"><span>Tidak dapat memuatkan jadual waktu solat (${error.message}).</span></div>`;
             }
+
+            if (normalizedTimes.hijri) {
+                document.getElementById('displayHijriDate').innerText = formatHijriDate(normalizedTimes.hijri);
+            }
+
+            todayPrayers = [
+                { id: 'fajr', name: 'Subuh', time: parseTimeValueToToday(normalizedTimes.fajr, now), isFardhu: true },
+                { id: 'syuruk', name: '☀️ Syuruk', time: parseTimeValueToToday(normalizedTimes.syuruk, now), isFardhu: false },
+                { id: 'dhuhr', name: 'Zohor', time: parseTimeValueToToday(normalizedTimes.dhuhr, now), isFardhu: true },
+                { id: 'asr', name: 'Asar', time: parseTimeValueToToday(normalizedTimes.asr, now), isFardhu: true },
+                { id: 'maghrib', name: 'Maghrib', time: parseTimeValueToToday(normalizedTimes.maghrib, now), isFardhu: true },
+                { id: 'isha', name: 'Isyak', time: parseTimeValueToToday(normalizedTimes.isha, now), isFardhu: true }
+            ];
+
+            startRealtimeClock();
         }
 
         function formatTime12H(dateObj) {
